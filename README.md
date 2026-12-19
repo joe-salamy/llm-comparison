@@ -110,6 +110,16 @@ python -m llm_comparison.update_opencode_go
 `data/results.csv`. These commands never commit or publish, and neither alone is
 the complete refresh workflow.
 
+OpenCode Go and Artificial Analysis name models differently. The join first
+applies `AA_MODEL_ALIASES`, then canonical matching that ignores punctuation,
+reasoning-effort suffixes, date stamps, a leading vendor word, and Go plan
+labels (Contributor, Free, Preview, Peak, Off-Peak). Paid models still
+unmatched are sent in one batch to `omp -p` with the AA name list. Answers are
+kept only when they name a real AA row with the same version numbers, and are
+saved to `data/model_matches.json` for review and reuse. Pass `--no-llm-match`
+to either updater to skip that step; each run prints the paid models left
+unranked.
+
 The final `data/opencode_go.csv` column, `scraped_at`, records the OpenCode Go
 pricing scrape completion time. One value is repeated on every row in UTC RFC
 3339 whole-second form (`YYYY-MM-DDTHH:MM:SSZ`). The exact same value appears in

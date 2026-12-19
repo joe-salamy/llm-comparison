@@ -13,6 +13,7 @@ from types import ModuleType
 import pytest
 from pytest import MonkeyPatch
 
+import llm_comparison.model_matcher as model_matcher
 import llm_comparison.update_opencode_go as updater
 
 HEADERS = ["Model", "Input", "Output", "Cached Read", "Cached Write", "Usage"]
@@ -445,6 +446,9 @@ def test_async_main_writes_only_after_validation(
         url="example",
         csv=csv_path,
         aa_csv=aa_path,
+        matches_json=tmp_path / "model_matches.json",
+        llm_command="omp",
+        llm_match=False,
         headed=False,
         timeout_ms=1,
     )
@@ -471,6 +475,9 @@ def test_failed_join_preserves_existing_output(
         url="example",
         csv=output,
         aa_csv=aa_path,
+        matches_json=tmp_path / "model_matches.json",
+        llm_command="omp",
+        llm_match=False,
         headed=False,
         timeout_ms=1,
     )
@@ -499,6 +506,9 @@ def test_invalid_scraped_at_preserves_existing_output(
         url="example",
         csv=output,
         aa_csv=aa_path,
+        matches_json=tmp_path / "model_matches.json",
+        llm_command="omp",
+        llm_match=False,
         headed=False,
         timeout_ms=1,
     )
@@ -738,6 +748,9 @@ def test_failed_scrape_preserves_existing_output(
         url="example",
         csv=output,
         aa_csv=aa_path,
+        matches_json=tmp_path / "model_matches.json",
+        llm_command="omp",
+        llm_match=False,
         headed=False,
         timeout_ms=1,
     )
@@ -887,3 +900,158 @@ def test_blank_aa_index_revokes_a_previous_score() -> None:
     assert hy3["artificial_analysis_model"] == ""
     assert hy3["artificial_analysis_intelligence_index"] == ""
     assert hy3["value_score"] == ""
+
+
+@pytest.mark.parametrize(
+    ("model", "aa_model"),
+    [
+        ("GLM-5.4", "GLM-5.4 Max"),
+        ("DeepSeek V4 Pro (Off-Peak)", "DeepSeek V4 Pro 0813 Max"),
+        ("Hy4 flash", "Tencent Hy4 Flash"),
+        ("Gemini 4 Argon Contributor", "Gemini 4 Argon High"),
+        ("Qwen3.8 Max", "Qwen3.8 Max (0902)"),
+        ("GPT 5.6 Luna", "GPT-5.6 Luna (Non-reasoning)"),
+        ("LongCat 2.5 Preview Free", "LongCat-2.5"),
+    ],
+)
+def test_canonical_matching_absorbs_aa_spelling_drift(
+    model: str, aa_model: str
+) -> None:
+    aa_rows = [{"model": aa_model, "artificial_analysis_intelligence_index": "30"}]
+    assert updater.select_aa_candidate(model, aa_rows) == (aa_model, Decimal("30"))
+
+
+@pytest.mark.parametrize(
+    ("model", "aa_model"),
+    [
+        ("GLM-5.3", "Quasar 1.2 358B Max, Based on GLM-5.3"),
+        ("Kimi K3", "Kimi K3.1 Pro"),
+        ("MiMo V2.5", "MiMo-V2.5-Pro"),
+        ("Qwen3.7 Plus", "Qwen3.7 Max"),
+        ("Hy4", "Tencent Hy4 Flash"),
+    ],
+)
+def test_canonical_matching_keeps_distinct_models_apart(
+    model: str, aa_model: str
+) -> None:
+    aa_rows = [{"model": aa_model, "artificial_analysis_intelligence_index": "30"}]
+    assert updater.select_aa_candidate(model, aa_rows) is None
+
+
+def test_stale_alias_falls_through_to_canonical_match() -> None:
+    aa_rows = [
+        {"model": "Qwen3.8 Flash", "artificial_analysis_intelligence_index": "28"}
+    ]
+    assert updater.select_aa_candidate("Qwen3.8 Flash", aa_rows) == (
+        "Qwen3.8 Flash",
+        Decimal("28"),
+    )
+
+
+def test_learned_match_survives_aa_effort_relabel() -> None:
+    learned = {"Kimi K3.1 Contributor": "Kimi K3.1 Thinking (xhigh)"}
+    aa_rows = [
+        {
+            "model": "Kimi K3.1 Thinking Xhigh",
+            "artificial_analysis_intelligence_index": "31",
+        },
+        {
+            "model": "Kimi K3.1 Thinking Max",
+            "artificial_analysis_intelligence_index": "33",
+        },
+    ]
+    assert updater.select_aa_candidate(
+        "Kimi K3.1 Contributor", aa_rows, learned
+    ) == ("Kimi K3.1 Thinking Max", Decimal("33"))
+    assert not updater.needs_llm_match("Kimi K3.1 Contributor", aa_rows, learned)
+    assert updater.needs_llm_match("Kimi K3.1 Contributor", aa_rows, {})
+
+
+def test_llm_proposals_must_name_a_real_row_with_the_same_version() -> None:
+    accepted, rejected = model_matcher.validate_proposals(
+        {
+            "Hy4": "Tencent Hy4",
+            "Kimi K3": "Kimi K3.1 Pro",
+            "GLM-5.3": "GLM 5.3 (invented)",
+            "MiniMax-M3": None,
+        },
+        ["Hy4", "Kimi K3", "GLM-5.3", "MiniMax-M3"],
+        ["Tencent Hy4", "Kimi K3.1 Pro"],
+    )
+    assert accepted == {"Hy4": "Tencent Hy4"}
+    assert len(rejected) == 2
+
+
+def test_async_main_learns_saves_and_reuses_llm_matches(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    aa_path = tmp_path / "results.csv"
+    aa_path.write_text(
+        "model,artificial_analysis_intelligence_index\n"
+        "Qwen3.8-Flash-Next,28\nKimi K3.1 Thinking Max,33\nMiniMax-M4,47\n",
+        encoding="utf-8",
+    )
+    source = [
+        ["Kimi K3.1 Contributor", "$0.10", "$0.20", "$0.01", "-", "$60"],
+        ["MiniMax M4", "$0.80", "$3.10", "$0.08", "-", "$60"],
+        ["Beam Free", "Free", "Free", "Free", "", "-"],
+    ]
+
+    async def fake_scrape(
+        url: str, *, timeout_ms: int, headed: bool
+    ) -> tuple[list[str], list[list[str]]]:
+        return HEADERS, source
+
+    asked: list[list[str]] = []
+
+    def fake_propose(
+        go_names: list[str], aa_names: list[str], *, command: str
+    ) -> dict[str, object]:
+        asked.append(list(go_names))
+        return {"Kimi K3.1 Contributor": "Kimi K3.1 Thinking Max"}
+
+    monkeypatch.setattr(updater, "scrape_table", fake_scrape)
+    monkeypatch.setattr(model_matcher, "propose_matches", fake_propose)
+    args = argparse.Namespace(
+        url="example",
+        csv=tmp_path / "opencode_go.csv",
+        aa_csv=aa_path,
+        matches_json=tmp_path / "model_matches.json",
+        llm_command="omp",
+        llm_match=True,
+        headed=False,
+        timeout_ms=1,
+    )
+    asyncio.run(updater.async_main(args))
+    assert asked == [["Kimi K3.1 Contributor"]]
+    assert model_matcher.load_matches(args.matches_json) == {
+        "Kimi K3.1 Contributor": "Kimi K3.1 Thinking Max"
+    }
+    rows = updater.read_aa_rows(args.csv)
+    assert by_model(rows, "Kimi K3.1 Contributor")["value_score"] != ""
+    assert by_model(rows, "MiniMax M4")["artificial_analysis_model"] == "MiniMax-M4"
+
+    asyncio.run(updater.async_main(args))
+    assert len(asked) == 1
+
+
+def test_matching_snapshot_date_wins_over_newer_snapshot() -> None:
+    aa_rows = [
+        {
+            "model": "DeepSeek V4.1 Flash 1214 Max",
+            "artificial_analysis_intelligence_index": "40",
+        },
+        {
+            "model": "DeepSeek V4.1 Flash 1017 Max",
+            "artificial_analysis_intelligence_index": "32",
+        },
+    ]
+    model = "DeepSeek V4.1 Flash 1017 (Peak)"
+    assert updater.select_aa_candidate(model, aa_rows) == (
+        "DeepSeek V4.1 Flash 1017 Max",
+        Decimal("32"),
+    )
+    assert updater.select_aa_candidate("DeepSeek V4.1 Flash (Peak)", aa_rows) == (
+        "DeepSeek V4.1 Flash 1214 Max",
+        Decimal("40"),
+    )

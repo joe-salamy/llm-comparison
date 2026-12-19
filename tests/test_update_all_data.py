@@ -42,6 +42,7 @@ def make_args(tmp_path: Path, *, skip_publish: bool = False) -> argparse.Namespa
         uploaded_date=None,
         headed=True,
         timeout_ms=123,
+        llm_match=True,
         skip_publish=skip_publish,
         publish_script=tmp_path / "publish.py",
     )
@@ -70,6 +71,9 @@ def test_async_main_runs_aa_then_go_then_one_publish(
             "url": args.opencode_go_url,
             "csv": args.opencode_go_csv,
             "aa_csv": args.artificial_analysis_csv,
+            "matches_json": updater.update_opencode_go.DEFAULT_MATCHES_JSON,
+            "llm_command": "omp",
+            "llm_match": True,
             "headed": True,
             "timeout_ms": 123,
         }

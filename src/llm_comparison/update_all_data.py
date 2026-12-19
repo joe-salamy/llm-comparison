@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from . import update_artificial_analysis, update_opencode_go
+from . import model_matcher, update_artificial_analysis, update_opencode_go
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PUBLISH_SCRIPT = PROJECT_ROOT / "scripts/update-gh-pages.py"
@@ -44,6 +44,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--timeout-ms", default=30_000, type=int)
+    parser.add_argument(
+        "--no-llm-match",
+        dest="llm_match",
+        action="store_false",
+        help="Skip the LLM fallback for OpenCode Go to AA model-name matching.",
+    )
     parser.add_argument(
         "--skip-publish",
         action="store_true",
@@ -94,6 +100,9 @@ async def async_main(args: argparse.Namespace) -> None:
         url=args.opencode_go_url,
         csv=args.opencode_go_csv,
         aa_csv=args.artificial_analysis_csv,
+        matches_json=update_opencode_go.DEFAULT_MATCHES_JSON,
+        llm_command=model_matcher.DEFAULT_COMMAND,
+        llm_match=args.llm_match,
         headed=args.headed,
         timeout_ms=args.timeout_ms,
     )

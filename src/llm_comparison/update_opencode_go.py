@@ -5,7 +5,7 @@ import asyncio
 import csv
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -13,6 +13,8 @@ from typing import TypedDict, cast
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from llm_comparison import model_matcher  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_URL = "https://opencode.ai/console/go"
@@ -42,140 +44,39 @@ CSV_COLUMNS = [
     "scraped_at",
 ]
 
-# Artificial Analysis renders variant effort as a trailing word ("... 1017
-# Max") while older pages used parentheses; accept both spellings.
-DEEPSEEK_V41_ALIASES: tuple[str, ...] = (
-    "DeepSeek V4.1 Flash 1017 Max",
-    "DeepSeek V4.1 Flash 1017 (max)",
-    "DeepSeek V4.1 Flash (max)",
-    "DeepSeek V4.1 Flash (high)",
-    "DeepSeek V4.1 Flash",
-)
-
+# Pairs that canonical matching (see go_model_key/aa_model_keys) cannot derive.
+# Keys are compared by go_model_key, so plan labels and peak windows need no
+# separate entries. An empty tuple keeps a model deliberately unranked.
+# Names canonical matching cannot pair are resolved by the LLM fallback in
+# model_matcher and persisted to data/model_matches.json.
 AA_MODEL_ALIASES: dict[str, tuple[str, ...]] = {
-    "Grok 4.7": (
-        "Grok 4.7 High",
-        "Grok 4.7 Xhigh",
-        "Grok 4.7 (high)",
-        "Grok 4.7 (xhigh)",
+    "DeepSeek V4 Flash Vision Exp": (
+        "DeepSeek V4 Flash Vision (max)",
+        "DeepSeek V4 Flash 0731 (max)",
+        "DeepSeek V4 Flash (max)",
+        "DeepSeek V4 Flash (high)",
+        "DeepSeek V4 Flash",
     ),
-    "Grok 4.6": ("Grok 4.6 (high)", "Grok 4.6 (xhigh)"),
-    "Grok 4.5": ("Grok 4.5 (high)",),
-    "GLM-5.3": ("GLM-5.3 Max", "GLM-5.3 (max)"),
-    "GLM-5.2": ("GLM-5.2 (max)", "GLM-5.2"),
-    "GLM-5.1": ("GLM-5.1",),
-    "GPT 6 Luna": (
-        "GPT-6 Luna Max",
-        "GPT-6 Luna (max)",
-        "GPT-6 Luna (xhigh)",
-        "GPT-6 Luna (high)",
-        "GPT-6 Luna (medium)",
-        "GPT-6 Luna (low)",
-        "GPT-6 Luna (Non-reasoning)",
-    ),
-    "GPT 5.6 Luna": (
-        "GPT-5.6 Luna (max)",
-        "GPT-5.6 Luna (xhigh)",
-        "GPT-5.6 Luna (high)",
-        "GPT-5.6 Luna (medium)",
-        "GPT-5.6 Luna (low)",
-        "GPT-5.6 Luna (Non-reasoning)",
-    ),
-    "Kimi K3": ("Kimi K3 (max)", "Kimi K3 (low)"),
-    "Kimi K2.7 Code": ("Kimi K2.7 Code",),
-    "Kimi K2.6": ("Kimi K2.6",),
-    "MiMo V2.5": ("MiMo-V2.5",),
-    "MiMo V2.5 Pro": ("MiMo-V2.5-Pro",),
-    "MiniMax M3": ("MiniMax-M3",),
-    "MiniMax M2.7": ("MiniMax-M2.7",),
     "MiniMax M2.5": (),
-    "Muse Spark 1.3 Contributor": ("Muse Spark 1.3 (xhigh)",),
-    "Muse Spark 1.2 Contributor": ("Muse Spark 1.2 (xhigh)",),
-    "Qwen3.8 Max": ("Qwen3.8 Max (0902)", "Qwen3.8 Max"),
     "Qwen3.8 Flash": ("Qwen3.8-Flash-Next",),
-    "Qwen3.7 Max": ("Qwen3.7 Max",),
-    "Qwen3.7 Plus": ("Qwen3.7 Plus",),
-    "Qwen3.6 Plus": ("Qwen3.6 Plus",),
-    "DeepSeek V4 Pro": (
-        "DeepSeek V4 Pro 0813 Max",
-        "DeepSeek V4 Pro 0813 (max)",
-        "DeepSeek V4 Pro (max)",
-        "DeepSeek V4 Pro (high)",
-        "DeepSeek V4 Pro",
-    ),
-    "DeepSeek V4 Flash": (
-        "DeepSeek V4 Flash 0731 (max)",
-        "DeepSeek V4 Flash (max)",
-        "DeepSeek V4 Flash (high)",
-        "DeepSeek V4 Flash",
-    ),
-    "DeepSeek V4 Pro (Off-Peak)": (
-        "DeepSeek V4 Pro 0813 Max",
-        "DeepSeek V4 Pro 0813 (max)",
-        "DeepSeek V4 Pro (max)",
-        "DeepSeek V4 Pro (high)",
-        "DeepSeek V4 Pro",
-    ),
-    "DeepSeek V4 Pro (Peak)": (
-        "DeepSeek V4 Pro 0813 Max",
-        "DeepSeek V4 Pro 0813 (max)",
-        "DeepSeek V4 Pro (max)",
-        "DeepSeek V4 Pro (high)",
-        "DeepSeek V4 Pro",
-    ),
-    "DeepSeek V4 Flash (Off-Peak)": (
-        "DeepSeek V4 Flash 0731 (max)",
-        "DeepSeek V4 Flash (max)",
-        "DeepSeek V4 Flash (high)",
-        "DeepSeek V4 Flash",
-    ),
-    "DeepSeek V4 Flash (Peak)": (
-        "DeepSeek V4 Flash 0731 (max)",
-        "DeepSeek V4 Flash (max)",
-        "DeepSeek V4 Flash (high)",
-        "DeepSeek V4 Flash",
-    ),
-    "DeepSeek V4.1 Flash 1017 (Off-Peak)": DEEPSEEK_V41_ALIASES,
-    "DeepSeek V4.1 Flash 1017 (Peak)": DEEPSEEK_V41_ALIASES,
-    "DeepSeek V4.1 Flash (Off-Peak)": DEEPSEEK_V41_ALIASES,
-    "DeepSeek V4.1 Flash (Peak)": DEEPSEEK_V41_ALIASES,
-    "DeepSeek V4 Flash Vision Exp (Off-Peak)": (
-        "DeepSeek V4 Flash Vision (max)",
-        "DeepSeek V4 Flash 0731 (max)",
-        "DeepSeek V4 Flash (max)",
-        "DeepSeek V4 Flash (high)",
-        "DeepSeek V4 Flash",
-    ),
-    "DeepSeek V4 Flash Vision Exp (Peak)": (
-        "DeepSeek V4 Flash Vision (max)",
-        "DeepSeek V4 Flash 0731 (max)",
-        "DeepSeek V4 Flash (max)",
-        "DeepSeek V4 Flash (high)",
-        "DeepSeek V4 Flash",
-    ),
-    "MiniMax M3.1 Flash": ("MiniMax-M3.1-Flash",),
-    "Gemini 4 Argon": (
-        "Gemini 4 Argon High",
-        "Gemini 4 Argon (high)",
-        "Gemini 4 Argon (medium)",
-        "Gemini 4 Argon (low)",
-    ),
-    "Gemini 4 Argon Contributor": (
-        "Gemini 4 Argon High",
-        "Gemini 4 Argon (high)",
-        "Gemini 4 Argon (medium)",
-        "Gemini 4 Argon (low)",
-    ),
-    "Hy4": ("Tencent Hy4",),
-    "Hy4 preview": ("Tencent Hy4",),
-    "Hy3": ("Hy3",),
-    "Beam Free": (),
-    "Crouton Alpha Free": (),
-    "Iceman Contributor Free": (),
-    "LongCat 2.5 Preview Free": (),
-    "Space Bunny Free": (),
-    "Ox Alpha Free": (),
 }
+
+# Reasoning-effort suffixes AA appends as "(max)" or a trailing "Max",
+# ranked so equal-index ties prefer the higher effort.
+EFFORT_RANK = {
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+}
+GO_LABEL_TOKENS = frozenset(
+    {"contributor", "free", "preview", "exp", "experimental", "peak"}
+)
+DATE_TOKEN = re.compile(r"\d{4}|\d{8}")
+DIGIT = re.compile(r"\d")
+DEFAULT_MATCHES_JSON = PROJECT_ROOT / "data/model_matches.json"
 
 TIER_LABEL_PATTERN = re.compile(
     r"(?P<model>.+) \((?P<operator>≤|>) (?P<threshold>[1-9]\d*)K tokens\)"
@@ -662,61 +563,140 @@ def _normalize_model_name(value: str) -> str:
     return " ".join(normalized.split())
 
 
-def select_aa_candidate(
-    model: str, aa_rows: list[dict[str, str]]
-) -> tuple[str, Decimal] | None:
-    aliases = AA_MODEL_ALIASES.get(model)
-    if aliases is not None and len(aliases) == 0:
-        return None
-    best: tuple[Decimal, int, int, str] | None = None
+def _name_tokens(value: str, *, keep_dates: bool = False) -> list[str]:
+    cleaned = _normalize_model_name(value).replace("(", " ").replace(")", " ")
+    return [
+        token
+        for token in cleaned.split()
+        if keep_dates or not DATE_TOKEN.fullmatch(token)
+    ]
+
+
+def _strip_effort(tokens: list[str]) -> tuple[list[str], int]:
+    if tokens[-2:] == ["non", "reasoning"]:
+        return tokens[:-2], 0
+    if tokens and tokens[-1] == "reasoning":
+        return tokens[:-1], 0
+    if tokens and tokens[-1] in EFFORT_RANK:
+        return tokens[:-1], EFFORT_RANK[tokens[-1]]
+    return tokens, 0
+
+
+def go_model_key(model: str, *, keep_dates: bool = False) -> str:
+    """Canonical OpenCode Go name without plan labels or peak windows."""
+    tokens = _name_tokens(model, keep_dates=keep_dates)
+    while tokens:
+        if tokens[-2:] == ["off", "peak"]:
+            del tokens[-2:]
+        elif tokens[-1] in GO_LABEL_TOKENS:
+            tokens.pop()
+        else:
+            break
+    return " ".join(tokens)
+
+
+def aa_model_keys(model: str, *, keep_dates: bool = False) -> tuple[set[str], int]:
+    """Keys an AA display name answers to, plus its reasoning-effort rank.
+
+    Both the full name and the name without its effort suffix count
+    ("DeepSeek V4 Pro 0813 Max" answers to "deepseek v4 pro" once dates are
+    dropped). A leading vendor word is optional ("Tencent Hy4" answers to
+    "hy4") when the rest still starts with a version token.
+    """
+    tokens = _name_tokens(model, keep_dates=keep_dates)
+    base, rank = _strip_effort(tokens)
+    keys = {" ".join(tokens), " ".join(base)}
+    if len(base) > 1 and not DIGIT.search(base[0]) and DIGIT.search(base[1]):
+        keys.add(" ".join(base[1:]))
+    keys.discard("")
+    return keys, rank
+
+
+_ALIASES_BY_KEY = {go_model_key(name): v for name, v in AA_MODEL_ALIASES.items()}
+
+# (tie-break preference, AA row index, AA row)
+AAHit = tuple[int, int, dict[str, str]]
+
+
+def _canonical_hits(
+    model: str, aa_rows: list[dict[str, str]], *, strip_effort: bool = False
+) -> list[AAHit]:
+    """Rows sharing the model's canonical key, same date stamp preferred."""
+    tokens = _name_tokens(model, keep_dates=True)
+    dated = any(DATE_TOKEN.fullmatch(token) for token in tokens)
+    for keep_dates in (True, False) if dated else (False,):
+        tokens = _name_tokens(model, keep_dates=keep_dates)
+        key = (
+            " ".join(_strip_effort(tokens)[0])
+            if strip_effort
+            else go_model_key(model, keep_dates=keep_dates)
+        )
+        if not key:
+            continue
+        hits: list[AAHit] = []
+        for row_index, row in enumerate(aa_rows):
+            keys, rank = aa_model_keys(row.get("model", ""), keep_dates=keep_dates)
+            if key in keys:
+                hits.append((rank, row_index, row))
+        if hits:
+            return hits
+    return []
+
+
+def find_aa_matches(
+    model: str,
+    aa_rows: list[dict[str, str]],
+    learned: Mapping[str, str] | None = None,
+) -> list[AAHit]:
+    """AA rows naming the same model, ranked or not.
+
+    Stages, first non-empty wins: explicit alias, canonical key, then the
+    LLM-learned pair (matched by its canonical base, so it survives AA
+    re-labelling effort or date suffixes).
+    """
+    aliases = _ALIASES_BY_KEY.get(go_model_key(model))
     if aliases is not None:
-        normalized_aliases = [_normalize_model_name(alias) for alias in aliases]
-        alias_lookup = {norm: idx for idx, norm in enumerate(normalized_aliases)}
-        for row_index, row in enumerate(aa_rows):
-            display_name = row.get("model", "")
-            normalized_display = _normalize_model_name(display_name)
-            alias_index = alias_lookup.get(normalized_display)
-            if alias_index is None:
-                continue
-            value = parse_intelligence_index(
-                row.get("artificial_analysis_intelligence_index")
-            )
-            if value is None:
-                continue
-            candidate = (value, -alias_index, -row_index, display_name)
-            if best is None or candidate[:3] > best[:3]:
-                best = candidate
-        if best is not None:
-            return (best[3], best[0])
-    # Generic fallback for models not in AA_MODEL_ALIASES: try normalized
-    # exact or prefix match (e.g., "GLM-5.3" -> "GLM-5.3 (max)") so new
-    # OpenCode Go models with slight convention differences don't get skipped
-    # even without an explicit alias entry.
-    if aliases is None:
-        normalized_model = _normalize_model_name(model)
-        generic_best: tuple[Decimal, int, int, str] | None = None
-        for row_index, row in enumerate(aa_rows):
-            display_name = row.get("model", "")
-            normalized_display = _normalize_model_name(display_name)
-            if not (
-                normalized_display == normalized_model
-                or normalized_display.startswith(normalized_model + " ")
-                or normalized_display.startswith(normalized_model + " (")
-            ):
-                continue
-            value = parse_intelligence_index(
-                row.get("artificial_analysis_intelligence_index")
-            )
-            if value is None:
-                continue
-            # Prefer shorter suffix when intelligence ties, then earlier row
-            suffix_len = len(normalized_display) - len(normalized_model)
-            candidate = (value, -suffix_len, -row_index, display_name)
-            if generic_best is None or candidate[:3] > generic_best[:3]:
-                generic_best = candidate
-        if generic_best is not None:
-            return (generic_best[3], generic_best[0])
-    return None if best is None else (best[3], best[0])
+        lookup = {_normalize_model_name(a): -i for i, a in enumerate(aliases)}
+        hits = [
+            (lookup[name], row_index, row)
+            for row_index, row in enumerate(aa_rows)
+            if (name := _normalize_model_name(row.get("model", ""))) in lookup
+        ]
+        if hits or not aliases:
+            return hits
+    if hits := _canonical_hits(model, aa_rows):
+        return hits
+    learned_name = (learned or {}).get(model)
+    if learned_name:
+        return _canonical_hits(learned_name, aa_rows, strip_effort=True)
+    return []
+
+
+def needs_llm_match(
+    model: str, aa_rows: list[dict[str, str]], learned: Mapping[str, str]
+) -> bool:
+    if _ALIASES_BY_KEY.get(go_model_key(model)) == ():
+        return False
+    return not find_aa_matches(model, aa_rows, learned)
+
+
+def select_aa_candidate(
+    model: str,
+    aa_rows: list[dict[str, str]],
+    learned: Mapping[str, str] | None = None,
+) -> tuple[str, Decimal] | None:
+    """Highest-index AA match; ties prefer alias order or effort, then CSV order."""
+    best: tuple[tuple[Decimal, int, int], str] | None = None
+    for preference, row_index, row in find_aa_matches(model, aa_rows, learned):
+        value = parse_intelligence_index(
+            row.get("artificial_analysis_intelligence_index")
+        )
+        if value is None:
+            continue
+        candidate = (value, preference, -row_index)
+        if best is None or candidate > best[0]:
+            best = (candidate, row.get("model", ""))
+    return None if best is None else (best[1], best[0][0])
 
 def blended_price(
     cache_read: Decimal, input_price: Decimal, output_price: Decimal
@@ -778,7 +758,9 @@ def parse_quota(value: str | None) -> Decimal | None:
     return parsed
 
 def enrich_rows(
-    rows: list[dict[str, str]], aa_rows: list[dict[str, str]]
+    rows: list[dict[str, str]],
+    aa_rows: list[dict[str, str]],
+    learned: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
     output: list[dict[str, str]] = []
     for source in rows:
@@ -858,7 +840,7 @@ def enrich_rows(
         else:
             row["long_context_effective_usd_per_1m_tokens"] = ""
 
-        selected = select_aa_candidate(row["model"], aa_rows)
+        selected = select_aa_candidate(row["model"], aa_rows, learned)
         if selected is not None and quota is not None:
             aa_model, intelligence = selected
             # Use quota-adjusted effective price for scoring.
@@ -896,14 +878,52 @@ def build_output_rows(
     aa_rows: list[dict[str, str]],
     *,
     scraped_at: str,
+    learned: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
     validated_scraped_at = validate_scraped_at(scraped_at)
     rows = enrich_rows(
-        collapse_price_rows(parse_source_rows(headers, source_rows)), aa_rows
+        collapse_price_rows(parse_source_rows(headers, source_rows)),
+        aa_rows,
+        learned,
     )
     for row in rows:
         row["scraped_at"] = validated_scraped_at
     return rows
+
+def is_paid(row: dict[str, str]) -> bool:
+    return row["opencode_go_blended_usd_per_1m_tokens"] != "0"
+
+
+def learn_missing_matches(
+    rows: list[dict[str, str]],
+    aa_rows: list[dict[str, str]],
+    learned: Mapping[str, str],
+    *,
+    command: str,
+) -> dict[str, str]:
+    """Ask an LLM to pair paid Go models no deterministic stage could match."""
+    missing = [
+        row["model"]
+        for row in rows
+        if is_paid(row) and needs_llm_match(row["model"], aa_rows, learned)
+    ]
+    if not missing:
+        return {}
+    aa_names = [row.get("model", "") for row in aa_rows]
+    print(f"      Asking {command} to match {len(missing)} model names...", flush=True)
+    try:
+        proposals = model_matcher.propose_matches(missing, aa_names, command=command)
+    except (RuntimeError, ValueError) as error:
+        print(f"      LLM matching skipped: {error}", file=sys.stderr)
+        return {}
+    accepted, rejected = model_matcher.validate_proposals(
+        proposals, missing, aa_names
+    )
+    for detail in rejected:
+        print(f"      Rejected LLM match {detail}", file=sys.stderr)
+    for go_name, aa_name in accepted.items():
+        print(f"      Learned match {go_name} -> {aa_name}")
+    return accepted
 
 
 def write_csv(rows: list[dict[str, str]], path: Path) -> None:
@@ -1012,6 +1032,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--csv", default=DEFAULT_CSV, type=Path)
     parser.add_argument("--aa-csv", default=DEFAULT_AA_CSV, type=Path)
+    parser.add_argument("--matches-json", default=DEFAULT_MATCHES_JSON, type=Path)
+    parser.add_argument(
+        "--llm-command",
+        default=model_matcher.DEFAULT_COMMAND,
+        help="omp-compatible CLI used to match names the rules cannot pair.",
+    )
+    parser.add_argument(
+        "--no-llm-match",
+        dest="llm_match",
+        action="store_false",
+        help="Skip the LLM fallback; use only rules and saved matches.",
+    )
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--timeout-ms", default=30_000, type=int)
     return parser.parse_args(argv)
@@ -1028,13 +1060,34 @@ async def async_main(args: argparse.Namespace) -> None:
 
     print(f"[2/{stage_count}] Joining Artificial Analysis intelligence...", flush=True)
     aa_rows = read_aa_rows(args.aa_csv)
+    learned = model_matcher.load_matches(args.matches_json)
     output_rows = build_output_rows(
-        headers, source_rows, aa_rows, scraped_at=scraped_at
+        headers, source_rows, aa_rows, scraped_at=scraped_at, learned=learned
     )
+    new_matches: dict[str, str] = {}
+    if args.llm_match:
+        new_matches = learn_missing_matches(
+            output_rows, aa_rows, learned, command=args.llm_command
+        )
+    if new_matches:
+        learned = {**learned, **new_matches}
+        output_rows = build_output_rows(
+            headers, source_rows, aa_rows, scraped_at=scraped_at, learned=learned
+        )
+    unranked = [
+        row["model"]
+        for row in output_rows
+        if is_paid(row) and not row["artificial_analysis_model"]
+    ]
+    if unranked:
+        print(f"      Unranked paid models: {', '.join(unranked)}")
 
     print(f"[3/{stage_count}] Saving generated data...", flush=True)
     write_csv(output_rows, args.csv)
     print(f"      Wrote {len(output_rows)} canonical rows to {args.csv}.")
+    if new_matches:
+        model_matcher.save_matches(learned, args.matches_json)
+        print(f"      Saved {len(learned)} learned matches to {args.matches_json}.")
 
     print(f"[{stage_count}/{stage_count}] Update complete.")
 

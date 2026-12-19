@@ -17,6 +17,7 @@ GENERATED_FILES = (
     "public/index.html",
     "data/results.csv",
     "data/opencode_go.csv",
+    "data/model_matches.json",
 )
 
 
@@ -111,7 +112,7 @@ def require_clean_or_commit_generated(
                 f"Working tree has changes outside generated analysis files: {paths}"
             )
 
-        run_git(repo_root, "add", "--", *generated_files)
+        run_git(repo_root, "add", "--", *dirty_paths)
         if status_lines(repo_root, *generated_files):
             run_git(repo_root, "commit", "-m", source_commit_message)
 
