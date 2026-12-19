@@ -450,6 +450,36 @@ HTML_TEMPLATE = r"""<!doctype html>
     .chart-button:hover {
       background: var(--button-hover);
     }
+    .axis-scale-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .axis-scale-controls[hidden] {
+      display: none;
+    }
+    .axis-scale-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--button-bg);
+      color: var(--ink);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 650;
+      padding: 5px 9px;
+    }
+    .axis-scale-toggle:hover {
+      background: var(--button-hover);
+    }
+    .axis-scale-toggle input {
+      accent-color: var(--chart-axis-strong);
+      margin: 0;
+    }
     .chart-canvas-wrap {
       position: relative;
     }
@@ -733,7 +763,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <div>
         <h1 id="pageTitle">LLM Comparison</h1>
         <div class="meta-stack">
-          <div class="meta" id="dataFreshness">Data updated: 2026-12-19T21:52:44Z</div>
+          <div class="meta" id="dataFreshness">Data updated: 2026-12-19T22:08:55Z</div>
           <div class="meta" id="summary"></div>
         </div>
       </div>
@@ -782,6 +812,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           </div>
         </div>
       </div>
+      <div class="axis-scale-controls" id="chartAxisScales" hidden></div>
       <div class="chart-canvas-wrap">
         <div class="chart-scroll" id="chartScroll">
           <canvas id="chart"></canvas>
@@ -824,6 +855,7 @@ HTML_TEMPLATE = r"""<!doctype html>
           </div>
         </div>
       </div>
+      <div class="axis-scale-controls" id="paretoAxisScales" hidden></div>
       <div class="chart-canvas-wrap">
         <div class="chart-scroll" id="paretoChartScroll">
           <canvas id="paretoChart"></canvas>
@@ -860,7 +892,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   </main>
   <script>
     const payload = __PAYLOAD__;
-    const dataUpdated = "2026-12-19T21:52:44Z";
+    const dataUpdated = "2026-12-19T22:08:55Z";
     const displayLabels = {
       model: "Model",
       context_window_tokens: "Context Window",
@@ -965,6 +997,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     let chartDisposers = [];
     let chartRender = null;
     let paretoRender = null;
+    const axisScaleModes = new Map();
     const themeStorageKey = "llmComparison.theme";
     const themeMediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)");
 
@@ -1785,8 +1818,33 @@ HTML_TEMPLATE = r"""<!doctype html>
       );
     }
 
+    function axisScaleMode(categoryKey) {
+      return axisScaleModes.get(categoryKey) === "log" ? "log" : "linear";
+    }
+
+    function scaleAxisValue(value, scale) {
+      return scale === "log" ? Math.log10(Math.max(value, 1e-300)) : value;
+    }
+
     function metricRange(category) {
+      const scale = axisScaleMode(category.key);
       const values = plottableRows([category]).map(row => row.graph[category.key]);
+      if (scale === "log") {
+        const positive = values.filter(value => Number.isFinite(value) && value > 0);
+        if (positive.length) {
+          const logMin = Math.log10(Math.min(...positive));
+          const logMax = Math.log10(Math.max(...positive));
+          const rawSpan = Math.max(0.1, logMax - logMin);
+          const paddedMin = logMin - rawSpan * 0.1;
+          const paddedMax = logMax + rawSpan * 0.1;
+          return {
+            min: paddedMin,
+            max: paddedMax,
+            span: Math.max(0.0001, paddedMax - paddedMin),
+            scale,
+          };
+        }
+      }
       const min = Math.min(...values);
       const max = Math.max(...values);
       const rawSpan = Math.max(0.0001, max - min);
@@ -1795,7 +1853,12 @@ HTML_TEMPLATE = r"""<!doctype html>
       const tickStep = niceNumber((paddedMax - paddedMin) / 5, true);
       const rangeMin = Math.max(0, Math.floor(paddedMin / tickStep) * tickStep);
       const rangeMax = Math.max(tickStep, Math.ceil(paddedMax / tickStep) * tickStep);
-      return { min: rangeMin, max: rangeMax, span: Math.max(0.0001, rangeMax - rangeMin) };
+      return {
+        min: rangeMin,
+        max: rangeMax,
+        span: Math.max(0.0001, rangeMax - rangeMin),
+        scale: "linear",
+      };
     }
 
     function formatTick(value) {
@@ -1803,11 +1866,65 @@ HTML_TEMPLATE = r"""<!doctype html>
       if (absolute >= 1000) return value.toLocaleString(undefined, { maximumFractionDigits: 0 });
       if (absolute >= 100) return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
       if (absolute >= 10) return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-      return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
+      if (absolute === 0 || absolute >= 0.001) {
+        return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
+      }
+      return value.toExponential(2);
     }
 
     function normalizedMetric(row, category, range) {
-      return (row.graph[category.key] - range.min) / range.span;
+      return (scaleAxisValue(row.graph[category.key], range.scale) - range.min) / range.span;
+    }
+
+    function axisGridTicks(range, { subdivisions = 20, majorEvery = 4 } = {}) {
+      if (range.scale !== "log") {
+        return Array.from({ length: subdivisions + 1 }, (_, index) => {
+          const ratio = index / subdivisions;
+          return {
+            ratio,
+            value: range.min + ratio * range.span,
+            major: index % majorEvery === 0,
+          };
+        });
+      }
+      const expMin = Math.floor(range.min);
+      const expMax = Math.ceil(range.max);
+      const decades = Math.max(1, expMax - expMin);
+      const minorMultipliers = decades <= 2
+        ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        : [1];
+      const majorMultipliers = decades <= 1 ? [1, 2, 3, 5] : [1];
+      const majorStride = Math.max(1, Math.ceil((decades + 1) / 6));
+      const ticks = [];
+      const seen = new Set();
+      for (let exponent = expMin; exponent <= expMax; exponent += 1) {
+        for (const multiplier of minorMultipliers) {
+          const value = multiplier * 10 ** exponent;
+          const transformed = Math.log10(value);
+          if (transformed < range.min - 1e-9 || transformed > range.max + 1e-9) continue;
+          const key = transformed.toFixed(9);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const major = majorMultipliers.includes(multiplier) &&
+            (majorMultipliers.length > 1 || (exponent - expMin) % majorStride === 0);
+          ticks.push({
+            ratio: (transformed - range.min) / range.span,
+            value,
+            major,
+          });
+        }
+      }
+      if (ticks.filter(tick => tick.major).length < 2) {
+        return Array.from({ length: 5 }, (_, index) => {
+          const ratio = index / 4;
+          return {
+            ratio,
+            value: 10 ** (range.min + ratio * range.span),
+            major: true,
+          };
+        });
+      }
+      return ticks;
     }
 
     function clamped(value, min, max) {
@@ -2325,9 +2442,45 @@ HTML_TEMPLATE = r"""<!doctype html>
       return [2, 3].includes(payload.categories.length) ? payload.categories : [];
     }
 
+    function renderAxisScaleControls() {
+      const categories = chartCategories();
+      const axisNames = ["X", "Y", "Z"];
+      for (const containerId of ["chartAxisScales", "paretoAxisScales"]) {
+        const container = document.getElementById(containerId);
+        if (!container) continue;
+        container.innerHTML = "";
+        container.hidden = !categories.length;
+        if (!categories.length) continue;
+        for (const [index, category] of categories.entries()) {
+          const toggle = document.createElement("label");
+          toggle.className = "axis-scale-toggle";
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.dataset.axisKey = category.key;
+          input.checked = axisScaleMode(category.key) === "log";
+          input.addEventListener("change", () => {
+            setAxisScale(category.key, input.checked ? "log" : "linear");
+          });
+          const text = document.createElement("span");
+          text.textContent = `Log ${axisNames[index] || index + 1}: ${category.label}`;
+          toggle.append(input, text);
+          container.appendChild(toggle);
+        }
+      }
+    }
+
+    function setAxisScale(categoryKey, mode) {
+      if (mode === "log") axisScaleModes.set(categoryKey, "log");
+      else axisScaleModes.delete(categoryKey);
+      resetChartCanvas();
+      drawGraph();
+      drawParetoGraph();
+    }
+
     function drawGraph() {
       const chartSection = document.getElementById("chartSection");
       const categories = chartCategories();
+      renderAxisScaleControls();
       if (!categories.length) {
         chartSection.hidden = true;
         return;
@@ -2532,11 +2685,16 @@ HTML_TEMPLATE = r"""<!doctype html>
       }
 
       function project(row, width, height) {
-        return projectDataValue(row.graph[categories[0].key], row.graph[categories[1].key], width, height);
+        return projectDataValue(
+          scaleAxisValue(row.graph[categories[0].key], ranges[0].scale),
+          scaleAxisValue(row.graph[categories[1].key], ranges[1].scale),
+          width,
+          height,
+        );
       }
       function pointIn2DView(row) {
-        const xValue = row.graph[categories[0].key];
-        const yValue = row.graph[categories[1].key];
+        const xValue = scaleAxisValue(row.graph[categories[0].key], ranges[0].scale);
+        const yValue = scaleAxisValue(row.graph[categories[1].key], ranges[1].scale);
         return (
           xValue >= view2D.minX &&
           xValue <= view2D.maxX &&
@@ -2558,21 +2716,35 @@ HTML_TEMPLATE = r"""<!doctype html>
         const plotBottom = height - margins.bottom;
         const plotWidth = plotRight - plotLeft;
         const plotHeight = plotBottom - plotTop;
-        const minorTickCount = 20;
-        const majorTickEvery = 4;
+        const xTicks = axisGridTicks({
+          min: view2D.minX,
+          max: view2D.maxX,
+          span: view2D.maxX - view2D.minX,
+          scale: ranges[0].scale,
+        });
+        const yTicks = axisGridTicks({
+          min: view2D.minY,
+          max: view2D.maxY,
+          span: view2D.maxY - view2D.minY,
+          scale: ranges[1].scale,
+        });
 
         ctx.fillStyle = cssColor("--chart-text");
 
         ctx.strokeStyle = cssColor("--chart-grid-minor");
         ctx.lineWidth = 0.75;
-        for (let index = 0; index <= minorTickCount; index += 1) {
-          if (index % majorTickEvery === 0) continue;
-          const ratio = index / minorTickCount;
-          const x = plotLeft + ratio * plotWidth;
-          const y = plotBottom - ratio * plotHeight;
+        for (const tick of xTicks) {
+          if (tick.major) continue;
+          const x = plotLeft + tick.ratio * plotWidth;
           ctx.beginPath();
           ctx.moveTo(x, plotTop);
           ctx.lineTo(x, plotBottom);
+          ctx.stroke();
+        }
+        for (const tick of yTicks) {
+          if (tick.major) continue;
+          const y = plotBottom - tick.ratio * plotHeight;
+          ctx.beginPath();
           ctx.moveTo(plotLeft, y);
           ctx.lineTo(plotRight, y);
           ctx.stroke();
@@ -2580,23 +2752,24 @@ HTML_TEMPLATE = r"""<!doctype html>
 
         ctx.strokeStyle = cssColor("--chart-grid-major");
         ctx.lineWidth = 1;
-        for (let index = 0; index <= minorTickCount; index += majorTickEvery) {
-          const ratio = index / minorTickCount;
-          const x = plotLeft + ratio * plotWidth;
-          const y = plotBottom - ratio * plotHeight;
-          const xValue = view2D.minX + ratio * (view2D.maxX - view2D.minX);
-          const yValue = view2D.minY + ratio * (view2D.maxY - view2D.minY);
-
+        for (const tick of xTicks) {
+          if (!tick.major) continue;
+          const x = plotLeft + tick.ratio * plotWidth;
           ctx.beginPath();
           ctx.moveTo(x, plotTop);
           ctx.lineTo(x, plotBottom);
+          ctx.stroke();
+          ctx.fillText(formatTick(tick.value), x - 14, plotBottom + 22);
+        }
+        for (const tick of yTicks) {
+          if (!tick.major) continue;
+          const y = plotBottom - tick.ratio * plotHeight;
+          ctx.beginPath();
           ctx.moveTo(plotLeft, y);
           ctx.lineTo(plotRight, y);
           ctx.stroke();
-
-          ctx.fillText(formatTick(xValue), x - 14, plotBottom + 22);
           ctx.textAlign = "right";
-          ctx.fillText(formatTick(yValue), plotLeft - 12, y + 4);
+          ctx.fillText(formatTick(tick.value), plotLeft - 12, y + 4);
           ctx.textAlign = "left";
         }
 
@@ -2862,7 +3035,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       const zoomIndicator = document.getElementById(config.zoomIndicatorId);
 
       function norm(row, category, range) {
-        return ((row.graph[category.key] - range.min) / range.span) * 2 - 1;
+        return normalizedMetric(row, category, range) * 2 - 1;
       }
 
       function setCamera(camera, { preserveZoom = false } = {}) {
@@ -2990,32 +3163,39 @@ HTML_TEMPLATE = r"""<!doctype html>
         ctx.font = "12px sans-serif";
         ctx.lineWidth = 1;
 
-        const minorTickCount = 16;
-        const majorTickEvery = 4;
+        const tickSets = ranges.map(range =>
+          axisGridTicks(range, { subdivisions: 16, majorEvery: 4 })
+        );
+        const drawAxisGridLine = (axisIndex, normalizedValue) => {
+          const value = -1.05 + normalizedValue * 2.1;
+          if (axisIndex === 0) {
+            drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: 1.05, z: -1.05 }, width, height);
+            drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: -1.05, z: 1.05 }, width, height);
+          } else if (axisIndex === 1) {
+            drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: 1.05, y: value, z: -1.05 }, width, height);
+            drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: -1.05, y: value, z: 1.05 }, width, height);
+          } else {
+            drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: 1.05, y: -1.05, z: value }, width, height);
+            drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: -1.05, y: 1.05, z: value }, width, height);
+          }
+        };
 
         ctx.strokeStyle = cssColor("--chart-grid-3d-minor");
         ctx.lineWidth = 0.75;
-        for (let index = 0; index <= minorTickCount; index += 1) {
-          if (index % majorTickEvery === 0) continue;
-          const value = -1.05 + (index / minorTickCount) * 2.1;
-          drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: 1.05, z: -1.05 }, width, height);
-          drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: -1.05, z: 1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: 1.05, y: value, z: -1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: -1.05, y: value, z: 1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: 1.05, y: -1.05, z: value }, width, height);
-          drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: -1.05, y: 1.05, z: value }, width, height);
+        for (const [axisIndex, ticks] of tickSets.entries()) {
+          for (const tick of ticks) {
+            if (tick.major) continue;
+            drawAxisGridLine(axisIndex, tick.ratio);
+          }
         }
 
         ctx.strokeStyle = cssColor("--chart-grid-3d-major");
         ctx.lineWidth = 1;
-        for (let index = 0; index <= minorTickCount; index += majorTickEvery) {
-          const value = -1.05 + (index / minorTickCount) * 2.1;
-          drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: 1.05, z: -1.05 }, width, height);
-          drawSegment(ctx, { x: value, y: -1.05, z: -1.05 }, { x: value, y: -1.05, z: 1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: 1.05, y: value, z: -1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: value, z: -1.05 }, { x: -1.05, y: value, z: 1.05 }, width, height);
-          drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: 1.05, y: -1.05, z: value }, width, height);
-          drawSegment(ctx, { x: -1.05, y: -1.05, z: value }, { x: -1.05, y: 1.05, z: value }, width, height);
+        for (const [axisIndex, ticks] of tickSets.entries()) {
+          for (const tick of ticks) {
+            if (!tick.major) continue;
+            drawAxisGridLine(axisIndex, tick.ratio);
+          }
         }
 
         const axes = [
@@ -3044,14 +3224,13 @@ HTML_TEMPLATE = r"""<!doctype html>
 
           ctx.font = "11px sans-serif";
           ctx.fillStyle = cssColor("--chart-text");
-          for (let index = 0; index <= minorTickCount; index += majorTickEvery) {
-            const ratio = index / minorTickCount;
-            const normalizedValue = -1 + ratio * 2;
+          for (const tickData of tickSets[axisIndex]) {
+            if (!tickData.major) continue;
+            const normalizedValue = -1 + tickData.ratio * 2;
             const tick = projectPoint(axisTickPoint(axisIndex, normalizedValue), width, height);
-            const tickValue = ranges[axisIndex].min + ratio * ranges[axisIndex].span;
             drawFixedContainedLabel(
               ctx,
-              formatTick(tickValue),
+              formatTick(tickData.value),
               tick.x + axis.tickOffset.x,
               tick.y + axis.tickOffset.y,
               { left: 6, right: width - 6, top: 6, bottom: height - 6 },

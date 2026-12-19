@@ -72,7 +72,8 @@ The report includes a sortable HTML table with the original selected columns plu
 `Final Score`. With exactly two categories, it adds a 2D Pareto scatter plot.
 With exactly three categories, it adds a rotatable 3D Pareto scatter plot. A
 second chart shows only the Pareto-optimal models for the active metrics and
-filters. Each chart and the full filtered table can be saved as a PNG.
+filters. Each axis has a toggle to switch between linear and logarithmic
+scaling. Each chart and the full filtered table can be saved as a PNG.
 
 ## Scoring
 
