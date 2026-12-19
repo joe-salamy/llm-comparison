@@ -923,6 +923,7 @@ LIMIT_ROWS_SCRIPT = """
   return {
     model: (
       header?.querySelector('[data-layer="model-name"]')?.getAttribute('title') ||
+      header?.querySelector('[data-layer="model-name"]')?.textContent ||
       header?.innerText ||
       ''
     ).trim(),
@@ -939,6 +940,7 @@ PRICE_ROWS_SCRIPT = """
   // span: their name sits in an sr-only prefix before the annotation.
   const name = (
     nameCell?.getAttribute('title') ||
+    nameCell?.textContent ||
     header?.querySelector('.sr-only')?.textContent ||
     ''
   ).replace(/,\\s*$/, '').trim();
