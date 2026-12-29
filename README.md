@@ -44,7 +44,7 @@ data and updates the report-wide UTC timestamp first, then scrapes OpenCode Go
 live pricing and joins it to the newly written Artificial Analysis CSV. Finally,
 it invokes the GitHub Pages publisher once. The publisher creates one combined
 source-data commit containing both generated datasets and report artifacts, plus
-the required separate deployment commit on `gh-pages`.
+the required separate deployment commit on `gh-pages`, and pushes both branches.
 
 Use `update-all-data --skip-publish` to refresh both datasets locally without
 committing or publishing.

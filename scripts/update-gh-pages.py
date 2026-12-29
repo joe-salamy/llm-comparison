@@ -261,6 +261,9 @@ def publish(
                     check=False,
                 )
 
+    run_git(repo_root, "push", "-u", "origin", source_branch)
+    print(f"Pushed {source_branch} to origin.")
+
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(

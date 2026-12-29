@@ -95,6 +95,19 @@ def test_generated_file_commit_preserves_porcelain_leading_status_space(
     assert git(repo, "log", "-1", "--format=%s") == "Update generated files"
 
 
+def test_publish_pushes_generated_source_commit(tmp_path: Path) -> None:
+    publisher = load_publisher_module()
+    repo = tmp_path / "repo"
+    remote = tmp_path / "origin.git"
+    create_source_repo(repo, remote)
+    write_file(repo / "data/results.csv", "model,score\nB,2\n")
+
+    publisher.publish(repo_root=repo)
+
+    assert git(remote, "show", "main:data/results.csv") == "model,score\nB,2"
+    assert git(repo, "rev-list", "--count", "origin/main..main") == "0"
+
+
 def test_publish_writes_only_public_files_and_returns_to_source_branch(
     tmp_path: Path,
 ) -> None:
